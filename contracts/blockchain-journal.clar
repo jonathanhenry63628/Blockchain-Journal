@@ -3,6 +3,7 @@
 (define-constant ERR-ENTRY-TOO-LONG (err u102))
 (define-constant ERR-ALREADY-EXISTS (err u103))
 (define-constant ERR-INVALID-DATE (err u104))
+(define-constant ERR-PERMISSION-DENIED (err u105))
 
 (define-constant MAX-ENTRY-LENGTH u500)
 
@@ -11,7 +12,8 @@
   { 
     content: (string-ascii 500),
     timestamp: uint,
-    stacks-block-height: uint
+    stacks-block-height: uint,
+    is-private: bool
   }
 )
 
@@ -19,10 +21,25 @@
 
 (define-map daily-entry-exists { author: principal, date: uint } bool)
 
+(define-map entry-permissions { author: principal, date: uint, viewer: principal } bool)
+
 (define-data-var total-entries uint u0)
 
 (define-read-only (get-entry (author principal) (date uint))
-  (map-get? journal-entries { author: author, date: date })
+  (let (
+    (entry-data (map-get? journal-entries { author: author, date: date }))
+  )
+    (match entry-data
+      entry
+      (if (or 
+            (is-eq tx-sender author)
+            (not (get is-private entry))
+            (can-view-entry author date tx-sender))
+        (some entry)
+        none)
+      none
+    )
+  )
 )
 
 (define-read-only (get-user-entry-count (author principal))
@@ -35,6 +52,10 @@
 
 (define-read-only (has-entry-for-date (author principal) (date uint))
   (default-to false (map-get? daily-entry-exists { author: author, date: date }))
+)
+
+(define-read-only (can-view-entry (author principal) (date uint) (viewer principal))
+  (default-to false (map-get? entry-permissions { author: author, date: date, viewer: viewer }))
 )
 
 (define-read-only (get-entry-content (author principal) (date uint))
@@ -68,7 +89,7 @@
   )
 )
 
-(define-public (create-entry (date uint) (content (string-ascii 500)))
+(define-public (create-entry (date uint) (content (string-ascii 500)) (is-private bool))
   (let (
     (author tx-sender)
     (entry-key { author: author, date: date })
@@ -83,7 +104,8 @@
       {
         content: content,
         timestamp: stacks-block-height,
-        stacks-block-height: stacks-block-height
+        stacks-block-height: stacks-block-height,
+        is-private: is-private
       }
     )
     
@@ -105,7 +127,7 @@
     (asserts! (> (len new-content) u0) ERR-ENTRY-TOO-LONG)
     (asserts! (has-entry-for-date author date) ERR-ENTRY-NOT-FOUND)
     
-    (match (get-entry author date)
+    (match (map-get? journal-entries entry-key)
       existing-entry
       (begin
         (map-set journal-entries 
@@ -113,7 +135,8 @@
           {
             content: new-content,
             timestamp: stacks-block-height,
-            stacks-block-height: stacks-block-height
+            stacks-block-height: stacks-block-height,
+            is-private: (get is-private existing-entry)
           }
         )
         (ok true)
@@ -178,4 +201,57 @@
     total-entries: (var-get total-entries),
     current-block: stacks-block-height
   }
+)
+
+(define-public (grant-view-permission (date uint) (viewer principal))
+  (let (
+    (author tx-sender)
+    (entry-key { author: author, date: date })
+    (permission-key { author: author, date: date, viewer: viewer })
+  )
+    (asserts! (has-entry-for-date author date) ERR-ENTRY-NOT-FOUND)
+    (asserts! (not (is-eq author viewer)) ERR-NOT-AUTHORIZED)
+    
+    (map-set entry-permissions permission-key true)
+    (ok true)
+  )
+)
+
+(define-public (revoke-view-permission (date uint) (viewer principal))
+  (let (
+    (author tx-sender)
+    (permission-key { author: author, date: date, viewer: viewer })
+  )
+    (asserts! (has-entry-for-date author date) ERR-ENTRY-NOT-FOUND)
+    (asserts! (not (is-eq author viewer)) ERR-NOT-AUTHORIZED)
+    
+    (map-delete entry-permissions permission-key)
+    (ok true)
+  )
+)
+
+(define-public (toggle-entry-privacy (date uint))
+  (let (
+    (author tx-sender)
+    (entry-key { author: author, date: date })
+  )
+    (asserts! (has-entry-for-date author date) ERR-ENTRY-NOT-FOUND)
+    
+    (match (map-get? journal-entries entry-key)
+      existing-entry
+      (begin
+        (map-set journal-entries 
+          entry-key
+          {
+            content: (get content existing-entry),
+            timestamp: (get timestamp existing-entry),
+            stacks-block-height: (get stacks-block-height existing-entry),
+            is-private: (not (get is-private existing-entry))
+          }
+        )
+        (ok (not (get is-private existing-entry)))
+      )
+      ERR-ENTRY-NOT-FOUND
+    )
+  )
 )
