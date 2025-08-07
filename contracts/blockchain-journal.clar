@@ -4,8 +4,11 @@
 (define-constant ERR-ALREADY-EXISTS (err u103))
 (define-constant ERR-INVALID-DATE (err u104))
 (define-constant ERR-PERMISSION-DENIED (err u105))
+(define-constant ERR-INVALID-TAG (err u106))
 
 (define-constant MAX-ENTRY-LENGTH u500)
+(define-constant MAX-TAG-LENGTH u20)
+(define-constant MAX-TAGS-PER-ENTRY u10)
 
 (define-map journal-entries
   { author: principal, date: uint }
@@ -13,7 +16,8 @@
     content: (string-ascii 500),
     timestamp: uint,
     stacks-block-height: uint,
-    is-private: bool
+    is-private: bool,
+    tags: (list 10 (string-ascii 20))
   }
 )
 
@@ -22,6 +26,8 @@
 (define-map daily-entry-exists { author: principal, date: uint } bool)
 
 (define-map entry-permissions { author: principal, date: uint, viewer: principal } bool)
+
+(define-map user-tags { author: principal, tag: (string-ascii 20) } bool)
 
 (define-data-var total-entries uint u0)
 
@@ -58,6 +64,20 @@
   (default-to false (map-get? entry-permissions { author: author, date: date, viewer: viewer }))
 )
 
+(define-read-only (is-valid-tag (tag (string-ascii 20)))
+  (and 
+    (> (len tag) u0)
+    (<= (len tag) MAX-TAG-LENGTH)
+  )
+)
+
+(define-read-only (get-entry-tags (author principal) (date uint))
+  (match (get-entry author date)
+    entry (some (get tags entry))
+    none
+  )
+)
+
 (define-read-only (get-entry-content (author principal) (date uint))
   (match (get-entry author date)
     entry (some (get content entry))
@@ -89,7 +109,29 @@
   )
 )
 
-(define-public (create-entry (date uint) (content (string-ascii 500)) (is-private bool))
+(define-private (validate-tags (tags (list 10 (string-ascii 20))))
+  (if (<= (len tags) MAX-TAGS-PER-ENTRY)
+    (fold check-tag-validity tags true)
+    false
+  )
+)
+
+(define-private (check-tag-validity (tag (string-ascii 20)) (prev-valid bool))
+  (and prev-valid (is-valid-tag tag))
+)
+
+(define-private (store-user-tags (author principal) (tags (list 10 (string-ascii 20))))
+  (fold store-single-tag tags true)
+)
+
+(define-private (store-single-tag (tag (string-ascii 20)) (prev bool))
+  (begin
+    (map-set user-tags { author: tx-sender, tag: tag } true)
+    prev
+  )
+)
+
+(define-public (create-entry (date uint) (content (string-ascii 500)) (is-private bool) (tags (list 10 (string-ascii 20))))
   (let (
     (author tx-sender)
     (entry-key { author: author, date: date })
@@ -98,6 +140,7 @@
     (asserts! (<= (len content) MAX-ENTRY-LENGTH) ERR-ENTRY-TOO-LONG)
     (asserts! (> (len content) u0) ERR-ENTRY-TOO-LONG)
     (asserts! (not (has-entry-for-date author date)) ERR-ALREADY-EXISTS)
+    (asserts! (validate-tags tags) ERR-INVALID-TAG)
     
     (map-set journal-entries 
       entry-key
@@ -105,11 +148,13 @@
         content: content,
         timestamp: stacks-block-height,
         stacks-block-height: stacks-block-height,
-        is-private: is-private
+        is-private: is-private,
+        tags: tags
       }
     )
     
     (map-set daily-entry-exists entry-key true)
+    (store-user-tags author tags)
     (increment-user-count author)
     (var-set total-entries (+ (var-get total-entries) u1))
     
@@ -136,7 +181,8 @@
             content: new-content,
             timestamp: stacks-block-height,
             stacks-block-height: stacks-block-height,
-            is-private: (get is-private existing-entry)
+            is-private: (get is-private existing-entry),
+            tags: (get tags existing-entry)
           }
         )
         (ok true)
@@ -246,7 +292,8 @@
             content: (get content existing-entry),
             timestamp: (get timestamp existing-entry),
             stacks-block-height: (get stacks-block-height existing-entry),
-            is-private: (not (get is-private existing-entry))
+            is-private: (not (get is-private existing-entry)),
+            tags: (get tags existing-entry)
           }
         )
         (ok (not (get is-private existing-entry)))
@@ -254,4 +301,43 @@
       ERR-ENTRY-NOT-FOUND
     )
   )
+)
+
+(define-public (update-entry-tags (date uint) (new-tags (list 10 (string-ascii 20))))
+  (let (
+    (author tx-sender)
+    (entry-key { author: author, date: date })
+  )
+    (asserts! (has-entry-for-date author date) ERR-ENTRY-NOT-FOUND)
+    (asserts! (validate-tags new-tags) ERR-INVALID-TAG)
+    
+    (match (map-get? journal-entries entry-key)
+      existing-entry
+      (begin
+        (map-set journal-entries 
+          entry-key
+          {
+            content: (get content existing-entry),
+            timestamp: (get timestamp existing-entry),
+            stacks-block-height: (get stacks-block-height existing-entry),
+            is-private: (get is-private existing-entry),
+            tags: new-tags
+          }
+        )
+        (store-user-tags author new-tags)
+        (ok true)
+      )
+      ERR-ENTRY-NOT-FOUND
+    )
+  )
+)
+
+(define-read-only (get-user-tags (author principal))
+  (let ((user-tag-list (list)))
+    user-tag-list
+  )
+)
+
+(define-read-only (has-tag (author principal) (tag (string-ascii 20)))
+  (default-to false (map-get? user-tags { author: author, tag: tag }))
 )
