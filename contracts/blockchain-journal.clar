@@ -29,6 +29,13 @@
 
 (define-map user-tags { author: principal, tag: (string-ascii 20) } bool)
 
+(define-map user-streaks principal {
+  current-streak: uint,
+  longest-streak: uint, 
+  last-entry-date: uint,
+  total-days: uint
+})
+
 (define-data-var total-entries uint u0)
 
 (define-read-only (get-entry (author principal) (date uint))
@@ -157,6 +164,7 @@
     (store-user-tags author tags)
     (increment-user-count author)
     (var-set total-entries (+ (var-get total-entries) u1))
+    (update-streak author date)
     
     (ok true)
   )
@@ -212,6 +220,23 @@
     (let ((current-total (var-get total-entries)))
       (if (> current-total u0)
         (var-set total-entries (- current-total u1))
+        true
+      )
+    )
+    
+    (let (
+      (streak-data (get-user-streak author))
+      (current-streak (get current-streak streak-data))
+      (longest-streak (get longest-streak streak-data))
+      (total-days (get total-days streak-data))
+    )
+      (if (> total-days u0)
+        (map-set user-streaks author {
+          current-streak: u0,
+          longest-streak: longest-streak,
+          last-entry-date: u0,
+          total-days: (- total-days u1)
+        })
         true
       )
     )
@@ -340,4 +365,69 @@
 
 (define-read-only (has-tag (author principal) (tag (string-ascii 20)))
   (default-to false (map-get? user-tags { author: author, tag: tag }))
+)
+
+(define-read-only (get-user-streak (author principal))
+  (default-to 
+    { current-streak: u0, longest-streak: u0, last-entry-date: u0, total-days: u0 }
+    (map-get? user-streaks author)
+  )
+)
+
+(define-read-only (is-consecutive-day (last-date uint) (current-date uint))
+  (is-eq (+ last-date u1) current-date)
+)
+
+(define-private (update-streak (author principal) (entry-date uint))
+  (let (
+    (current-streak-data (get-user-streak author))
+    (last-date (get last-entry-date current-streak-data))
+    (current-streak (get current-streak current-streak-data))
+    (longest-streak (get longest-streak current-streak-data))
+    (total-days (get total-days current-streak-data))
+  )
+    (let (
+      (new-current-streak 
+        (if (is-eq last-date u0)
+          u1
+          (if (is-consecutive-day last-date entry-date)
+            (+ current-streak u1)
+            u1
+          )
+        )
+      )
+      (new-longest-streak 
+        (if (> new-current-streak longest-streak)
+          new-current-streak
+          longest-streak
+        )
+      )
+      (new-total-days (+ total-days u1))
+    )
+      (map-set user-streaks author {
+        current-streak: new-current-streak,
+        longest-streak: new-longest-streak,
+        last-entry-date: entry-date,
+        total-days: new-total-days
+      })
+    )
+  )
+)
+
+(define-read-only (get-streak-achievements (author principal))
+  (let (
+    (streak-data (get-user-streak author))
+    (current-streak (get current-streak streak-data))
+    (longest-streak (get longest-streak streak-data))
+    (total-days (get total-days streak-data))
+  )
+    {
+      current-streak: current-streak,
+      longest-streak: longest-streak,
+      total-days: total-days,
+      is-fire-streak: (>= current-streak u7),
+      is-champion: (>= longest-streak u30),
+      is-veteran: (>= total-days u100)
+    }
+  )
 )
