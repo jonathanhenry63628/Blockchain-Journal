@@ -5,10 +5,21 @@
 (define-constant ERR-INVALID-DATE (err u104))
 (define-constant ERR-PERMISSION-DENIED (err u105))
 (define-constant ERR-INVALID-TAG (err u106))
+(define-constant ERR-INVALID-MOOD (err u107))
 
 (define-constant MAX-ENTRY-LENGTH u500)
 (define-constant MAX-TAG-LENGTH u20)
 (define-constant MAX-TAGS-PER-ENTRY u10)
+
+(define-constant MOOD-HAPPY u1)
+(define-constant MOOD-SAD u2)
+(define-constant MOOD-ANXIOUS u3)
+(define-constant MOOD-CALM u4)
+(define-constant MOOD-ENERGETIC u5)
+(define-constant MOOD-TIRED u6)
+(define-constant MOOD-ANGRY u7)
+(define-constant MOOD-GRATEFUL u8)
+(define-constant MOOD-NEUTRAL u9)
 
 (define-map journal-entries
   { author: principal, date: uint }
@@ -17,7 +28,9 @@
     timestamp: uint,
     stacks-block-height: uint,
     is-private: bool,
-    tags: (list 10 (string-ascii 20))
+    tags: (list 10 (string-ascii 20)),
+    mood: uint,
+    energy-level: uint
   }
 )
 
@@ -34,6 +47,18 @@
   longest-streak: uint, 
   last-entry-date: uint,
   total-days: uint
+})
+
+(define-map mood-statistics principal {
+  total-happy: uint,
+  total-sad: uint,
+  total-anxious: uint,
+  total-calm: uint,
+  total-energetic: uint,
+  total-tired: uint,
+  total-angry: uint,
+  total-grateful: uint,
+  total-neutral: uint
 })
 
 (define-data-var total-entries uint u0)
@@ -78,9 +103,31 @@
   )
 )
 
+(define-read-only (is-valid-mood (mood uint))
+  (and (>= mood u1) (<= mood u9))
+)
+
+(define-read-only (is-valid-energy-level (energy uint))
+  (and (>= energy u1) (<= energy u10))
+)
+
 (define-read-only (get-entry-tags (author principal) (date uint))
   (match (get-entry author date)
     entry (some (get tags entry))
+    none
+  )
+)
+
+(define-read-only (get-entry-mood (author principal) (date uint))
+  (match (get-entry author date)
+    entry (some (get mood entry))
+    none
+  )
+)
+
+(define-read-only (get-entry-energy (author principal) (date uint))
+  (match (get-entry author date)
+    entry (some (get energy-level entry))
     none
   )
 )
@@ -138,7 +185,45 @@
   )
 )
 
-(define-public (create-entry (date uint) (content (string-ascii 500)) (is-private bool) (tags (list 10 (string-ascii 20))))
+(define-private (update-mood-stats (author principal) (mood uint))
+  (let (
+    (current-stats (default-to 
+      { total-happy: u0, total-sad: u0, total-anxious: u0, total-calm: u0, 
+        total-energetic: u0, total-tired: u0, total-angry: u0, total-grateful: u0, total-neutral: u0 }
+      (map-get? mood-statistics author)
+    ))
+  )
+    (map-set mood-statistics author
+      (if (is-eq mood MOOD-HAPPY)
+        (merge current-stats { total-happy: (+ (get total-happy current-stats) u1) })
+        (if (is-eq mood MOOD-SAD)
+          (merge current-stats { total-sad: (+ (get total-sad current-stats) u1) })
+          (if (is-eq mood MOOD-ANXIOUS)
+            (merge current-stats { total-anxious: (+ (get total-anxious current-stats) u1) })
+            (if (is-eq mood MOOD-CALM)
+              (merge current-stats { total-calm: (+ (get total-calm current-stats) u1) })
+              (if (is-eq mood MOOD-ENERGETIC)
+                (merge current-stats { total-energetic: (+ (get total-energetic current-stats) u1) })
+                (if (is-eq mood MOOD-TIRED)
+                  (merge current-stats { total-tired: (+ (get total-tired current-stats) u1) })
+                  (if (is-eq mood MOOD-ANGRY)
+                    (merge current-stats { total-angry: (+ (get total-angry current-stats) u1) })
+                    (if (is-eq mood MOOD-GRATEFUL)
+                      (merge current-stats { total-grateful: (+ (get total-grateful current-stats) u1) })
+                      (merge current-stats { total-neutral: (+ (get total-neutral current-stats) u1) })
+                    )
+                  )
+                )
+              )
+            )
+          )
+        )
+      )
+    )
+  )
+)
+
+(define-public (create-entry (date uint) (content (string-ascii 500)) (is-private bool) (tags (list 10 (string-ascii 20))) (mood uint) (energy-level uint))
   (let (
     (author tx-sender)
     (entry-key { author: author, date: date })
@@ -148,6 +233,8 @@
     (asserts! (> (len content) u0) ERR-ENTRY-TOO-LONG)
     (asserts! (not (has-entry-for-date author date)) ERR-ALREADY-EXISTS)
     (asserts! (validate-tags tags) ERR-INVALID-TAG)
+    (asserts! (is-valid-mood mood) ERR-INVALID-MOOD)
+    (asserts! (is-valid-energy-level energy-level) ERR-INVALID-MOOD)
     
     (map-set journal-entries 
       entry-key
@@ -156,7 +243,9 @@
         timestamp: stacks-block-height,
         stacks-block-height: stacks-block-height,
         is-private: is-private,
-        tags: tags
+        tags: tags,
+        mood: mood,
+        energy-level: energy-level
       }
     )
     
@@ -165,6 +254,7 @@
     (increment-user-count author)
     (var-set total-entries (+ (var-get total-entries) u1))
     (update-streak author date)
+    (update-mood-stats author mood)
     
     (ok true)
   )
@@ -190,7 +280,9 @@
             timestamp: stacks-block-height,
             stacks-block-height: stacks-block-height,
             is-private: (get is-private existing-entry),
-            tags: (get tags existing-entry)
+            tags: (get tags existing-entry),
+            mood: (get mood existing-entry),
+            energy-level: (get energy-level existing-entry)
           }
         )
         (ok true)
@@ -318,7 +410,9 @@
             timestamp: (get timestamp existing-entry),
             stacks-block-height: (get stacks-block-height existing-entry),
             is-private: (not (get is-private existing-entry)),
-            tags: (get tags existing-entry)
+            tags: (get tags existing-entry),
+            mood: (get mood existing-entry),
+            energy-level: (get energy-level existing-entry)
           }
         )
         (ok (not (get is-private existing-entry)))
@@ -346,7 +440,9 @@
             timestamp: (get timestamp existing-entry),
             stacks-block-height: (get stacks-block-height existing-entry),
             is-private: (get is-private existing-entry),
-            tags: new-tags
+            tags: new-tags,
+            mood: (get mood existing-entry),
+            energy-level: (get energy-level existing-entry)
           }
         )
         (store-user-tags author new-tags)
@@ -430,4 +526,84 @@
       is-veteran: (>= total-days u100)
     }
   )
+)
+
+(define-public (update-entry-mood (date uint) (new-mood uint) (new-energy uint))
+  (let (
+    (author tx-sender)
+    (entry-key { author: author, date: date })
+  )
+    (asserts! (has-entry-for-date author date) ERR-ENTRY-NOT-FOUND)
+    (asserts! (is-valid-mood new-mood) ERR-INVALID-MOOD)
+    (asserts! (is-valid-energy-level new-energy) ERR-INVALID-MOOD)
+    
+    (match (map-get? journal-entries entry-key)
+      existing-entry
+      (begin
+        (map-set journal-entries 
+          entry-key
+          {
+            content: (get content existing-entry),
+            timestamp: (get timestamp existing-entry),
+            stacks-block-height: (get stacks-block-height existing-entry),
+            is-private: (get is-private existing-entry),
+            tags: (get tags existing-entry),
+            mood: new-mood,
+            energy-level: new-energy
+          }
+        )
+        (ok true)
+      )
+      ERR-ENTRY-NOT-FOUND
+    )
+  )
+)
+
+(define-read-only (get-mood-analytics (author principal))
+  (default-to 
+    { total-happy: u0, total-sad: u0, total-anxious: u0, total-calm: u0, 
+      total-energetic: u0, total-tired: u0, total-angry: u0, total-grateful: u0, total-neutral: u0 }
+    (map-get? mood-statistics author)
+  )
+)
+
+(define-read-only (get-dominant-mood (author principal))
+  (let (
+    (stats (get-mood-analytics author))
+    (happy-count (get total-happy stats))
+    (sad-count (get total-sad stats))
+    (anxious-count (get total-anxious stats))
+    (calm-count (get total-calm stats))
+    (energetic-count (get total-energetic stats))
+    (tired-count (get total-tired stats))
+    (angry-count (get total-angry stats))
+    (grateful-count (get total-grateful stats))
+    (neutral-count (get total-neutral stats))
+  )
+    (let (
+      (max-count (fold find-max (list happy-count sad-count anxious-count calm-count energetic-count tired-count angry-count grateful-count neutral-count) u0))
+    )
+      (if (is-eq max-count happy-count) MOOD-HAPPY
+        (if (is-eq max-count sad-count) MOOD-SAD
+          (if (is-eq max-count anxious-count) MOOD-ANXIOUS
+            (if (is-eq max-count calm-count) MOOD-CALM
+              (if (is-eq max-count energetic-count) MOOD-ENERGETIC
+                (if (is-eq max-count tired-count) MOOD-TIRED
+                  (if (is-eq max-count angry-count) MOOD-ANGRY
+                    (if (is-eq max-count grateful-count) MOOD-GRATEFUL
+                      MOOD-NEUTRAL
+                    )
+                  )
+                )
+              )
+            )
+          )
+        )
+      )
+    )
+  )
+)
+
+(define-private (find-max (val uint) (current-max uint))
+  (if (> val current-max) val current-max)
 )
