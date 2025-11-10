@@ -6,6 +6,8 @@
 (define-constant ERR-PERMISSION-DENIED (err u105))
 (define-constant ERR-INVALID-TAG (err u106))
 (define-constant ERR-INVALID-MOOD (err u107))
+(define-constant ERR-ALREADY-BOOKMARKED (err u108))
+(define-constant ERR-NOT-BOOKMARKED (err u109))
 
 (define-constant MAX-ENTRY-LENGTH u500)
 (define-constant MAX-TAG-LENGTH u20)
@@ -60,6 +62,10 @@
   total-grateful: uint,
   total-neutral: uint
 })
+
+(define-map entry-bookmarks { viewer: principal, author: principal, date: uint } bool)
+(define-map entry-bookmark-counts { author: principal, date: uint } uint)
+(define-map user-bookmark-count principal uint)
 
 (define-data-var total-entries uint u0)
 
@@ -366,6 +372,18 @@
   }
 )
 
+(define-read-only (get-bookmark-count (author principal) (date uint))
+  (default-to u0 (map-get? entry-bookmark-counts { author: author, date: date }))
+)
+
+(define-read-only (get-user-bookmark-count (viewer principal))
+  (default-to u0 (map-get? user-bookmark-count viewer))
+)
+
+(define-read-only (has-bookmark (viewer principal) (author principal) (date uint))
+  (default-to false (map-get? entry-bookmarks { viewer: viewer, author: author, date: date }))
+)
+
 (define-public (grant-view-permission (date uint) (viewer principal))
   (let (
     (author tx-sender)
@@ -450,6 +468,52 @@
       )
       ERR-ENTRY-NOT-FOUND
     )
+  )
+)
+
+(define-public (bookmark-entry (author principal) (date uint))
+  (let (
+    (viewer tx-sender)
+    (entry-key { author: author, date: date })
+    (bookmark-key { viewer: viewer, author: author, date: date })
+  )
+    (asserts! (has-entry-for-date author date) ERR-ENTRY-NOT-FOUND)
+    (let ((entry (unwrap! (map-get? journal-entries entry-key) ERR-ENTRY-NOT-FOUND)))
+      (asserts! (or (is-eq viewer author) (not (get is-private entry)) (can-view-entry author date viewer)) ERR-PERMISSION-DENIED)
+    )
+    (asserts! (not (has-bookmark viewer author date)) ERR-ALREADY-BOOKMARKED)
+    (map-set entry-bookmarks bookmark-key true)
+    (let ((current-entry-count (get-bookmark-count author date)))
+      (map-set entry-bookmark-counts entry-key (+ current-entry-count u1))
+    )
+    (let ((current-user-count (get-user-bookmark-count viewer)))
+      (map-set user-bookmark-count viewer (+ current-user-count u1))
+    )
+    (ok true)
+  )
+)
+
+(define-public (unbookmark-entry (author principal) (date uint))
+  (let (
+    (viewer tx-sender)
+    (entry-key { author: author, date: date })
+    (bookmark-key { viewer: viewer, author: author, date: date })
+  )
+    (asserts! (has-bookmark viewer author date) ERR-NOT-BOOKMARKED)
+    (map-delete entry-bookmarks bookmark-key)
+    (let ((current-entry-count (get-bookmark-count author date)))
+      (if (> current-entry-count u0)
+        (map-set entry-bookmark-counts entry-key (- current-entry-count u1))
+        true
+      )
+    )
+    (let ((current-user-count (get-user-bookmark-count viewer)))
+      (if (> current-user-count u0)
+        (map-set user-bookmark-count viewer (- current-user-count u1))
+        true
+      )
+    )
+    (ok true)
   )
 )
 
